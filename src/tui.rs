@@ -893,10 +893,20 @@ fn current_uid() -> Option<u32> {
         .parse()
         .ok()
 }
+/// Prefers the canonical `/usr/bin/stty` path when present to avoid `$PATH` hijacking
+/// under elevated capabilities (such as `CAP_NET_ADMIN`), falling back to `stty` otherwise.
+fn stty_bin() -> &'static str {
+    if std::path::Path::new("/usr/bin/stty").is_file() {
+        "/usr/bin/stty"
+    } else {
+        "stty"
+    }
+}
+
 /// stdin must be inherited so stty acts on the controlling terminal rather than a pipe.
 // Returns the captured stdout (for example the `stty -g` settings string or the "rows cols" line).
 fn stty_output(args: &[&str]) -> io::Result<String> {
-    let o = Command::new("stty")
+    let o = Command::new(stty_bin())
         .args(args)
         // Required: `stty size` and `stty -g` query the terminal attached to stdin, which would be a pipe otherwise.
         .stdin(Stdio::inherit())
@@ -914,7 +924,7 @@ fn stty_output(args: &[&str]) -> io::Result<String> {
 /// # Errors
 /// Returns an error when `stty` cannot be started or exits non-zero.
 fn stty(args: &[&str]) -> io::Result<()> {
-    if Command::new("stty").args(args).status()?.success() {
+    if Command::new(stty_bin()).args(args).status()?.success() {
         Ok(())
     } else {
         Err(io::Error::other("stty failed"))

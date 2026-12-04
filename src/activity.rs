@@ -319,9 +319,19 @@ fn list_cgroups(root: &Path) -> Field<Vec<String>> {
     Field::Value(values)
 }
 
+/// Prefers the canonical `/usr/bin/systemctl` path when present to avoid `$PATH` hijacking
+/// under elevated capabilities (such as `CAP_NET_ADMIN`), falling back to `systemctl` otherwise.
+fn systemctl_bin() -> &'static str {
+    if Path::new("/usr/bin/systemctl").is_file() {
+        "/usr/bin/systemctl"
+    } else {
+        "systemctl"
+    }
+}
+
 /// Executes systemctl with arguments and returns lines of stdout.
 fn systemd_lines(args: &[&str]) -> Field<Vec<String>> {
-    match Command::new("systemctl").args(args).output() {
+    match Command::new(systemctl_bin()).args(args).output() {
         Ok(o) if o.status.success() => Field::Value(
             String::from_utf8_lossy(&o.stdout)
                 .lines()
