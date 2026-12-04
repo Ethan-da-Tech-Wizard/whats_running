@@ -163,6 +163,14 @@ This project strictly adheres to the **[Magi Bible AI Coding Foundations](MAGI_B
   <img src="assets/whats_running_snapshot.svg" alt="Whats Running Snapshot & Process Telemetry" width="860">
 </p>
 
+## Verified Real Run
+
+Real, unedited verification output from `cargo test` (21/21 unit tests passing), `cargo run --quiet -- --version`, and `cargo run --quiet -- --help` on Linux:
+
+<p align="center">
+  <img src="docs/assets/verified-run.png" alt="whats_running Real Cargo Test and CLI Run" width="860">
+</p>
+
 ## Magi Standards & AI Contributor Onboarding
 
 All process inspection modules, TUI views, and procfs parsers adhere to the **[Magi Bible: Engineering Foundations & Safety Standards for AI Coding](MAGI_BIBLE.md)** and **[MAGI_LOOK_HERE.md](MAGI_LOOK_HERE.md)**:
