@@ -32,7 +32,14 @@ unsafe extern "C" {
     fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
     fn bind(fd: c_int, address: *const SockAddrNl, length: u32) -> c_int;
     fn send(fd: c_int, buffer: *const c_void, length: usize, flags: c_int) -> isize;
-    fn recv(fd: c_int, buffer: *mut c_void, length: usize, flags: c_int) -> isize;
+    fn recvfrom(
+        fd: c_int,
+        buffer: *mut c_void,
+        length: usize,
+        flags: c_int,
+        address: *mut SockAddrNl,
+        address_len: *mut u32,
+    ) -> isize;
     fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, length: u32)
     -> c_int;
     fn close(fd: c_int) -> c_int;
@@ -192,7 +199,25 @@ pub fn capture(limit: usize, timeout: Duration) -> io::Result<Capture> {
     let mut sequence_gaps = 0_u64;
     let mut buffer = [0_u8; 4096];
     while events.len() < limit {
-        let read = unsafe { recv(fd, buffer.as_mut_ptr() as *mut c_void, buffer.len(), 0) };
+        // Initialize sender pid to non-zero (fail-closed) so only kernel-authenticated packets
+        // (nl_pid == 0) populated by recvfrom() are accepted.
+        let mut src = SockAddrNl {
+            family: 0,
+            pad: 0,
+            pid: u32::MAX,
+            groups: 0,
+        };
+        let mut src_len = size_of::<SockAddrNl>() as u32;
+        let read = unsafe {
+            recvfrom(
+                fd,
+                buffer.as_mut_ptr() as *mut c_void,
+                buffer.len(),
+                0,
+                &mut src,
+                &mut src_len,
+            )
+        };
         if read < 0 {
             let error = io::Error::last_os_error();
             // A receive timeout surfaces as WouldBlock/TimedOut: treat it as "capture window finished", not an error.
@@ -203,6 +228,11 @@ pub fn capture(limit: usize, timeout: Duration) -> io::Result<Capture> {
                 break;
             }
             return Err(error);
+        }
+        // Drop any Netlink packet not originating from the kernel (nl_pid == 0) to prevent
+        // unprivileged userspace processes from spoofing lifecycle events.
+        if src_len < size_of::<SockAddrNl>() as u32 || src.pid != 0 {
+            continue;
         }
         if let Some(event) = parse(&buffer[..read as usize]) {
             if let Some(last) = last_sequence.get(&event.cpu) {

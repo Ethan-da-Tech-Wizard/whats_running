@@ -621,7 +621,7 @@ fn draw(
                             socket.protocol,
                             socket.local,
                             socket.owners,
-                            socket.path.as_deref().unwrap_or("-")
+                            sanitize(socket.path.as_deref().unwrap_or("-"))
                         ));
                     }
                 }
@@ -664,7 +664,7 @@ fn draw(
                         out.push_str(&format!(
                             // Format: filesystem type, mount point, source device; reads "type mountpoint <- device".
                             "  {:<12} {} <- {}\n",
-                            mount.fs_type,
+                            sanitize(&mount.fs_type),
                             sanitize(&mount.mount_point),
                             sanitize(&mount.source)
                         ));
@@ -893,14 +893,15 @@ fn current_uid() -> Option<u32> {
         .parse()
         .ok()
 }
-/// Prefers the canonical `/usr/bin/stty` path when present to avoid `$PATH` hijacking
-/// under elevated capabilities (such as `CAP_NET_ADMIN`), falling back to `stty` otherwise.
+/// Resolves `stty` from trusted absolute system locations rather than `$PATH` so privileged
+/// invocations (`CAP_NET_ADMIN` / `sudo`) cannot be hijacked by a user-controlled `PATH`.
 fn stty_bin() -> &'static str {
-    if std::path::Path::new("/usr/bin/stty").is_file() {
-        "/usr/bin/stty"
-    } else {
-        "stty"
-    }
+    const CANDIDATES: &[&str] = &["/usr/bin/stty", "/bin/stty"];
+    CANDIDATES
+        .iter()
+        .copied()
+        .find(|p| std::path::Path::new(p).exists())
+        .unwrap_or("/usr/bin/stty")
 }
 
 /// stdin must be inherited so stty acts on the controlling terminal rather than a pipe.

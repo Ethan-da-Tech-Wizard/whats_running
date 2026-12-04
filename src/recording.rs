@@ -14,11 +14,34 @@
 // Inputs: destination path, event slice, byte cap. Output: `(events_written, bytes_written)`.
 // Known limits: Unix only (file modes); a cap that is too small yields an error, not a partial header.
 use crate::events::Event;
-use std::fs::OpenOptions;
+use std::fs::{OpenOptions, Permissions};
 use std::io::{self, Write};
-// OpenOptionsExt provides `.mode()`, which is Unix-only; this module therefore does not build on Windows.
-use std::os::unix::fs::OpenOptionsExt;
+// OpenOptionsExt / PermissionsExt are Unix-only; this module therefore does not build on Windows.
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+
+// Linux O_NOFOLLOW value varies by architecture; kept dependency-free (no libc crate).
+#[cfg(all(
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    )
+))]
+const O_NOFOLLOW: i32 = 0x10000;
+
+#[cfg(all(
+    target_os = "linux",
+    not(any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    ))
+))]
+const O_NOFOLLOW: i32 = 0x20000;
 
 /// Serializes and writes lifecycle events to disk within size constraints and secure permissions.
 ///
@@ -34,15 +57,23 @@ use std::path::Path;
 /// # Errors
 /// I/O errors from open/write/sync, or `InvalidInput` if `max_bytes` cannot even hold the header.
 pub fn write_events(path: &Path, events: &[Event], max_bytes: u64) -> io::Result<(usize, u64)> {
-    let mut file = OpenOptions::new()
-        // create + truncate: every recording starts from an empty file, never appends to an old one.
+    let mut options = OpenOptions::new();
+    // create + truncate: every recording starts from an empty file, never appends to an old one.
+    options
         .create(true)
         .truncate(true)
         .write(true)
-        // Mode only applies when the file is newly created (and is subject to the umask); an existing
-        // file keeps its previous permissions. Owner-only because events describe local process activity.
-        .mode(0o600)
-        .open(path)?;
+        // Mode applies when newly created; we also enforce 0o600 via fchmod below so pre-existing
+        // files cannot keep stale permissive permissions.
+        .mode(0o600);
+    // Refuse to follow symlinks on Linux so an attacker-planted symlink cannot redirect writes.
+    #[cfg(target_os = "linux")]
+    options.custom_flags(O_NOFOLLOW);
+
+    let mut file = options.open(path)?;
+    // Explicitly enforce 0o600 on the opened file handle (fchmod) to eliminate stale permissions
+    // and avoid path-based TOCTOU races.
+    file.set_permissions(Permissions::from_mode(0o600))?;
 
     // First JSONL line identifies the format. `commands_included:false` records that command lines
     // are deliberately never written, so recordings are safe(r) to share. Bump schema_version on any format change.
@@ -97,11 +128,47 @@ mod tests {
         };
         let (_, bytes) = write_events(&path, &[event.clone(), event], 180).unwrap();
         assert!(bytes <= 180);
-        use std::os::unix::fs::PermissionsExt;
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn recording_tightens_existing_file_permissions_to_0600() {
+        let path = std::env::temp_dir().join(format!("wr-record-perms-{}", std::process::id()));
+        std::fs::write(&path, "stale").unwrap();
+        std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+        let event = Event {
+            sequence: 0,
+            timestamp_ns: 1,
+            received_unix_ms: 2,
+            cpu: 0,
+            kind: Kind::Exec { pid: 42 },
+        };
+        write_events(&path, &[event], 512).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recording_refuses_symlinks() {
+        let target = std::env::temp_dir().join(format!("wr-record-target-{}", std::process::id()));
+        let link = std::env::temp_dir().join(format!("wr-record-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::fs::write(&target, "untouched").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let result = write_events(&link, &[], 512);
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+
+        std::fs::remove_file(&link).unwrap();
+        std::fs::remove_file(&target).unwrap();
     }
 }

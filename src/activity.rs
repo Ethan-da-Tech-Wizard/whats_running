@@ -319,14 +319,15 @@ fn list_cgroups(root: &Path) -> Field<Vec<String>> {
     Field::Value(values)
 }
 
-/// Prefers the canonical `/usr/bin/systemctl` path when present to avoid `$PATH` hijacking
-/// under elevated capabilities (such as `CAP_NET_ADMIN`), falling back to `systemctl` otherwise.
+/// Resolves `systemctl` from trusted absolute system locations rather than `$PATH` so privileged
+/// invocations (`CAP_NET_ADMIN` / `sudo`) cannot be hijacked by a user-controlled `PATH`.
 fn systemctl_bin() -> &'static str {
-    if Path::new("/usr/bin/systemctl").is_file() {
-        "/usr/bin/systemctl"
-    } else {
-        "systemctl"
-    }
+    const CANDIDATES: &[&str] = &["/usr/bin/systemctl", "/bin/systemctl"];
+    CANDIDATES
+        .iter()
+        .copied()
+        .find(|p| Path::new(p).exists())
+        .unwrap_or("/usr/bin/systemctl")
 }
 
 /// Executes systemctl with arguments and returns lines of stdout.
